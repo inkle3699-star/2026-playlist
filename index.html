@@ -763,14 +763,22 @@
     font-size: 44px;
     font-weight: 800;
     text-transform: uppercase;
-    line-height: 0.92;
+    line-height: 0.96;
     letter-spacing: -0.04em;
     color: var(--ink);
+    padding: 2px 0 4px;
     word-break: break-word;
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
+  }
+
+  .title-main.cjk {
+    line-height: 1.18;
+    letter-spacing: 0.02em;
+    font-weight: 700;
+    padding: 2px 0 5px;
   }
 
   .title-meta {
@@ -780,7 +788,7 @@
     letter-spacing: 0.08em;
     text-transform: uppercase;
     color: var(--ink-soft);
-    margin-top: 9px;
+    margin-top: 6px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -794,7 +802,12 @@
 
   .wall.compact .title-main {
     font-size: 27px !important;
-    line-height: 0.96;
+    line-height: 1;
+  }
+
+  .wall.compact .title-main.cjk {
+    font-size: 23px !important;
+    line-height: 1.2;
   }
 
   /* Frosted player card (bottom-right cleanly above even lifted -34px spines) */
@@ -2679,10 +2692,14 @@
     // Title block
     titleArtist.textContent = track.artist;
     titleMain.textContent = track.title;
+    const isCjkTitle = hasCjk(track.title);
+    titleMain.classList.toggle('cjk', isCjkTitle);
 
-    // Smooth font scaling for extra-long titles on desktop while keeping standard titles at 44px
+    // Smooth font scaling for CJK and extra-long titles on desktop while keeping standard Latin at 44px
     const len = track.title.length;
-    if (len > 34) {
+    if (isCjkTitle) {
+      titleMain.style.fontSize = len > 10 ? '28px' : '34px';
+    } else if (len > 34) {
       titleMain.style.fontSize = '26px';
     } else if (len > 22) {
       titleMain.style.fontSize = '34px';
