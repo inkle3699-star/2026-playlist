@@ -321,8 +321,9 @@
     transition: transform 0.7s var(--ease);
   }
 
-  .cover-row-wrap.dragging .cover-track {
-    transition: none;
+  body.dragging-wall,
+  body.dragging-wall * {
+    cursor: grabbing !important;
   }
 
   .cover-item {
@@ -334,7 +335,7 @@
     border: none;
     background: transparent;
     padding: 0;
-    cursor: pointer;
+    cursor: inherit;
     transition: margin 0.6s var(--ease);
   }
 
@@ -2477,58 +2478,76 @@
     updateCoverRowPosition(0);
   }
 
-  // Dragging cover row (mouse + touch) — only capture pointer after drag threshold so clicks work cleanly
-  let dragStartX = 0;
-  let dragDeltaCanvas = 0;
+  // Dragging cover row (mouse + touch) — live step-by-step glide per ~129 canvas px while holding
+  const DRAG_STEP_PX = 120;
+  let dragOriginX = 0;
+  let dragAnchorX = 0;
   let isDragging = false;
   let dragMoved = false;
+  let dragStepped = false;
   let dragPointerId = null;
 
   coverRowWrap.addEventListener('pointerdown', (e) => {
     if (state.pulledIndex !== null) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
     isDragging = true;
     dragMoved = false;
+    dragStepped = false;
     dragPointerId = e.pointerId;
-    dragStartX = e.clientX;
-    dragDeltaCanvas = 0;
+    dragOriginX = e.clientX;
+    dragAnchorX = e.clientX;
+    coverRowWrap.classList.add('dragging');
+    document.body.classList.add('dragging-wall');
   });
 
   coverRowWrap.addEventListener('pointermove', (e) => {
     if (!isDragging || e.pointerId !== dragPointerId) return;
-    const dxScreen = e.clientX - dragStartX;
-    if (!dragMoved && Math.abs(dxScreen) > 6) {
+    const totalDxScreen = e.clientX - dragOriginX;
+    if (!dragMoved && Math.abs(totalDxScreen) > 6) {
       dragMoved = true;
-      coverRowWrap.classList.add('dragging');
       try { coverRowWrap.setPointerCapture(e.pointerId); } catch (_) {}
     }
     if (!dragMoved) return;
-    dragDeltaCanvas = dxScreen / state.scale;
-    updateCoverRowPosition(dragDeltaCanvas);
+
+    // Live stepped glide during continuous drag (keeps 0.7s slide + 0.6s scale/margin wave active!)
+    const dxCanvas = (e.clientX - dragAnchorX) / state.scale;
+    if (Math.abs(dxCanvas) >= DRAG_STEP_PX) {
+      const steps = Math.trunc(dxCanvas / DRAG_STEP_PX);
+      if (steps !== 0) {
+        dragStepped = true;
+        setFocusedTop(state.focusedTopIdx - steps);
+        dragAnchorX += steps * DRAG_STEP_PX * state.scale;
+      }
+    }
   });
 
   function endCoverDrag(e) {
     if (!isDragging) return;
     isDragging = false;
     coverRowWrap.classList.remove('dragging');
+    document.body.classList.remove('dragging-wall');
     if (e && coverRowWrap.hasPointerCapture(e.pointerId)) {
       coverRowWrap.releasePointerCapture(e.pointerId);
     }
     dragPointerId = null;
-    if (dragMoved) {
-      let step = Math.round(-dragDeltaCanvas / 129);
-      if (step === 0 && Math.abs(dragDeltaCanvas) > 36) {
-        step = dragDeltaCanvas < 0 ? 1 : -1;
+
+    // Short flick (< 120px) still advances 1 cover cleanly on release
+    if (dragMoved && !dragStepped) {
+      const dxCanvas = ((e ? e.clientX : dragOriginX) - dragOriginX) / state.scale;
+      if (Math.abs(dxCanvas) > 36) {
+        setFocusedTop(state.focusedTopIdx + (dxCanvas < 0 ? 1 : -1));
       }
-      setFocusedTop(state.focusedTopIdx + step);
-      setTimeout(() => { dragMoved = false; }, 30);
+    }
+    if (dragMoved) {
+      setTimeout(() => { dragMoved = false; }, 40);
     }
   }
   coverRowWrap.addEventListener('pointerup', endCoverDrag);
   coverRowWrap.addEventListener('pointercancel', endCoverDrag);
 
-  // Wheel / trackpad: one step per gesture
+  // Wheel / trackpad anywhere in Wall view: one smooth step per gesture
   let wheelLockUntil = 0;
-  coverRowWrap.addEventListener('wheel', (e) => {
+  document.getElementById('stage').addEventListener('wheel', (e) => {
     if (state.pulledIndex !== null) return;
     e.preventDefault();
     const now = performance.now();
