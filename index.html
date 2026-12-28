@@ -2017,6 +2017,7 @@
     isTransitioning: false,
     sleeveAnim: null,
     vinylTimer: null,
+    autoPlayTimer: null,
     retractTimer: null,
     reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches
   };
@@ -2083,6 +2084,8 @@
   const audio = new Audio();
   audio.preload = 'metadata';
   let fadeRaf = null;
+  let playToken = 0;
+  let audioUnlocked = false;
 
   let audioCtx = null;
   let crackleGain = null;
@@ -2180,9 +2183,15 @@
   }
 
   function loadTrackAudio(track) {
+    if (fadeRaf) {
+      cancelAnimationFrame(fadeRaf);
+      fadeRaf = null;
+    }
     const src = encodeAudioPath(track.audio);
     if (audio.dataset.src !== src) {
+      playToken++;
       audio.pause();
+      audio.muted = false;
       audio.src = src;
       audio.dataset.src = src;
       audio.currentTime = 0;
@@ -2191,10 +2200,42 @@
     }
   }
 
+  function unlockAudioInGesture() {
+    if (state.crackleEnabled) {
+      if (ensureCrackleEngine() && audioCtx.state === 'suspended') {
+        audioCtx.resume().catch(() => {});
+      }
+    }
+    if (audioUnlocked) return;
+    const token = ++playToken;
+    audio.muted = true;
+    const p = audio.play();
+    if (p && typeof p.then === 'function') {
+      p.then(() => {
+        audioUnlocked = true;
+        if (token === playToken || !state.isPlaying) {
+          audio.pause();
+          audio.currentTime = 0;
+          audio.muted = false;
+        }
+      }).catch(() => {
+        if (token === playToken || !state.isPlaying) {
+          audio.muted = false;
+        }
+      });
+    } else {
+      audioUnlocked = true;
+      audio.pause();
+      audio.currentTime = 0;
+      audio.muted = false;
+    }
+  }
+
   function startPlayback() {
     if (state.pulledIndex === null) return;
     const track = TRACKS[state.pulledIndex];
     loadTrackAudio(track);
+    const token = ++playToken;
 
     if (state.crackleEnabled) {
       if (ensureCrackleEngine() && audioCtx.state === 'suspended') {
@@ -2203,30 +2244,53 @@
       setCrackleActive(true, 1.0);
     }
 
+    audio.muted = false;
     audio.volume = 0;
     const playPromise = audio.play();
     if (playPromise && typeof playPromise.then === 'function') {
       playPromise.then(() => {
-        if (state.isPlaying) rampAudioVolume(1, 450);
+        audioUnlocked = true;
+        if (token === playToken && state.isPlaying) {
+          rampAudioVolume(1, 450);
+        }
       }).catch(() => {
-        // Fallback if browser blocks autoplay
-        setPlayingUI(false);
-        setCrackleActive(false, 0.2);
+        if (token === playToken) {
+          setPlayingUI(false);
+          setCrackleActive(false, 0.2);
+        }
       });
     } else {
+      audioUnlocked = true;
       rampAudioVolume(1, 450);
     }
 
     setPlayingUI(true);
   }
 
-  function stopPlayback(resetTime = false) {
+  function stopPlayback(resetTime = false, immediate = false) {
     const wasPlaying = state.isPlaying;
+    const token = ++playToken;
     setPlayingUI(false);
-    setCrackleActive(false, 0.25);
+    setCrackleActive(false, immediate ? 0.12 : 0.25);
+
+    if (immediate) {
+      if (fadeRaf) {
+        cancelAnimationFrame(fadeRaf);
+        fadeRaf = null;
+      }
+      audio.pause();
+      audio.volume = 0;
+      if (resetTime) {
+        audio.currentTime = 0;
+        progressFill.style.width = '0%';
+        progressHit.setAttribute('aria-valuenow', '0');
+      }
+      return;
+    }
 
     if (wasPlaying || !audio.paused) {
       rampAudioVolume(0, 220, () => {
+        if (token !== playToken) return;
         audio.pause();
         if (resetTime) {
           audio.currentTime = 0;
@@ -2620,6 +2684,7 @@
   // =========================================================================
   function clearStageTimers() {
     if (state.vinylTimer) { clearTimeout(state.vinylTimer); state.vinylTimer = null; }
+    if (state.autoPlayTimer) { clearTimeout(state.autoPlayTimer); state.autoPlayTimer = null; }
     if (state.retractTimer) { clearTimeout(state.retractTimer); state.retractTimer = null; }
     if (state.sleeveAnim) {
       state.sleeveAnim.cancel();
@@ -2634,12 +2699,12 @@
     btnShelf.setAttribute('aria-selected', String(shelfActive));
   }
 
-  function pullRecord(shelfIdx) {
+  function pullRecord(shelfIdx, autoPlay = true) {
     if (shelfIdx < 0 || shelfIdx >= TRACKS.length) return;
     clearStageTimers();
 
-    // Stop any current playback cleanly
-    stopPlayback(true);
+    // Stop any current playback immediately so old fade-out never races the next track
+    stopPlayback(true, true);
 
     // Ensure the target spine is visible on narrow screens
     ensureSpineVisible(shelfIdx);
@@ -2675,6 +2740,7 @@
     applyStageGeometry();
     populateRecordDetails(track);
     loadTrackAudio(track);
+    if (autoPlay) unlockAudioInGesture();
 
     const g = getStageGeometry();
     const sp = getSpineWallRect(shelfIdx);
@@ -2694,6 +2760,7 @@
       tonearm.classList.add('visible');
       titleBlock.classList.add('visible');
       playerCard.classList.add('visible');
+      if (autoPlay) startPlayback();
       return;
     }
 
@@ -2726,6 +2793,14 @@
       titleBlock.classList.add('visible');
       playerCard.classList.add('visible');
     }, 640);
+
+    // Automatically drop needle and start playback once the vinyl slides out
+    if (autoPlay) {
+      state.autoPlayTimer = setTimeout(() => {
+        if (state.pulledIndex !== shelfIdx) return;
+        startPlayback();
+      }, 820);
+    }
   }
 
   function putRecordBack() {
