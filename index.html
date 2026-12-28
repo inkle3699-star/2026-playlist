@@ -1106,6 +1106,21 @@
     max-height: 34px;
   }
 
+  /* Counter-rotate CJK text so Chinese titles & artists stand upright top-to-bottom */
+  .spine-title.cjk,
+  .spine-artist.cjk {
+    display: inline-block;
+    transform: rotate(180deg);
+    text-orientation: upright;
+    letter-spacing: 0.06em;
+  }
+
+  .spine-artist.cjk {
+    font-family: var(--font-ui);
+    font-weight: 500;
+    max-height: 44px;
+  }
+
   .spine-glyph {
     width: 6.5px;
     height: 6.5px;
@@ -2514,6 +2529,8 @@
   // =========================================================================
   // Build Shelf (44 Spines)
   // =========================================================================
+  const hasCjk = (str) => /[\u3400-\u9fff\uf900-\ufaff]/.test(str);
+
   const spineEls = TRACKS.map((track, idx) => {
     const meta = SPINE_META[idx];
     const btn = document.createElement('button');
@@ -2527,11 +2544,14 @@
     btn.style.setProperty('--tilt', `${meta.tilt}deg`);
     btn.setAttribute('aria-label', `${track.title} by ${track.artist}`);
 
+    const titleCls = hasCjk(track.title) ? 'spine-title cjk' : 'spine-title';
+    const artistCls = hasCjk(track.primaryArtist) ? 'spine-artist cjk' : 'spine-artist';
+
     btn.innerHTML = `
       <span class="spine-inner">
         <span class="spine-text">
-          <span class="spine-title">${escapeHtml(track.title)}</span>
-          <span class="spine-artist">${escapeHtml(track.primaryArtist)}</span>
+          <span class="${titleCls}">${escapeHtml(track.title)}</span>
+          <span class="${artistCls}">${escapeHtml(track.primaryArtist)}</span>
         </span>
         <span class="spine-glyph" aria-hidden="true"></span>
       </span>
