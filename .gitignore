@@ -1,0 +1,10 @@
+# Large original audio files (~363 MB, kept locally untouched)
+audio/
+
+# Raw source images (optimized copies are tracked in assets/)
+Pictures/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+desktop.ini
