@@ -2257,6 +2257,9 @@
   let audioCtx = null;
   let crackleGain = null;
   let crackleSource = null;
+  let sfxBus = null;
+  let whiteNoiseBuf = null;
+  let pinkNoiseBuf = null;
 
   function ensureCrackleEngine() {
     if (audioCtx) return true;
@@ -2265,12 +2268,44 @@
     try {
       audioCtx = new AudioContextCtor();
       const sampleRate = audioCtx.sampleRate;
+
+      // Shared short white & pink noise buffers (peak-normalized to 1.0 for accurate, audible Foley)
+      const sfxLen = Math.floor(sampleRate * 1.5);
+      whiteNoiseBuf = audioCtx.createBuffer(1, sfxLen, sampleRate);
+      pinkNoiseBuf = audioCtx.createBuffer(1, sfxLen, sampleRate);
+      const wData = whiteNoiseBuf.getChannelData(0);
+      const pData = pinkNoiseBuf.getChannelData(0);
+      let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+      let pinkPeak = 0.001;
+      for (let i = 0; i < sfxLen; i++) {
+        const white = Math.random() * 2 - 1;
+        wData[i] = white;
+        b0 = 0.99886 * b0 + white * 0.0555179;
+        b1 = 0.99332 * b1 + white * 0.0750759;
+        b2 = 0.96900 * b2 + white * 0.1538520;
+        b3 = 0.86650 * b3 + white * 0.3104856;
+        b4 = 0.55000 * b4 + white * 0.5329522;
+        b5 = -0.7616 * b5 - white * 0.0168980;
+        const p = b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362;
+        b6 = white * 0.115926;
+        pData[i] = p;
+        const ap = Math.abs(p);
+        if (ap > pinkPeak) pinkPeak = ap;
+      }
+      for (let i = 0; i < sfxLen; i++) {
+        pData[i] /= pinkPeak;
+      }
+
+      sfxBus = audioCtx.createGain();
+      sfxBus.gain.value = 1.0;
+      sfxBus.connect(audioCtx.destination);
+
+      // Gentle dusty vinyl floor + sparse micro-pops
       const duration = 4.5;
       const length = Math.floor(sampleRate * duration);
       const buffer = audioCtx.createBuffer(1, length, sampleRate);
       const data = buffer.getChannelData(0);
 
-      // Gentle dusty vinyl floor + sparse micro-pops
       let pink = 0;
       for (let i = 0; i < length; i++) {
         const white = Math.random() * 2 - 1;
@@ -2315,6 +2350,155 @@
       return false;
     }
   }
+
+  // Unlock Web Audio silently on first real user gesture so hover/drag foley responds immediately
+  function unlockSfxContext() {
+    if (ensureCrackleEngine() && audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+    }
+  }
+  window.addEventListener('pointerdown', unlockSfxContext, { passive: true });
+  window.addEventListener('keydown', unlockSfxContext, { passive: true });
+
+  // =========================================================================
+  // Subtle Tactile Foley (spineBrush, camera-dial coverGlide, sleevePull, recordReturn)
+  // =========================================================================
+  let lastBrushMs = 0;
+
+  function readySfx(requireRunning = false) {
+    if (!ensureCrackleEngine()) return false;
+    if (!requireRunning && audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+    }
+    return Boolean(audioCtx && sfxBus && whiteNoiseBuf && pinkNoiseBuf && (!requireRunning || audioCtx.state === 'running'));
+  }
+
+  function playNoiseBurst({ buf, start, dur, filterType = 'bandpass', freqStart = 1000, freqEnd = null, q = 1.5, gainPeak = 0.08, attack = 0.01 }) {
+    const src = audioCtx.createBufferSource();
+    src.buffer = buf;
+    const offset = Math.random() * Math.max(0.01, buf.duration - dur - 0.05);
+
+    const filter = audioCtx.createBiquadFilter();
+    filter.type = filterType;
+    filter.Q.value = q;
+    filter.frequency.setValueAtTime(freqStart, start);
+    if (freqEnd !== null && freqEnd !== freqStart) {
+      filter.frequency.exponentialRampToValueAtTime(Math.max(40, freqEnd), start + dur);
+    }
+
+    const env = audioCtx.createGain();
+    env.gain.setValueAtTime(0.0001, start);
+    env.gain.linearRampToValueAtTime(gainPeak, start + Math.min(attack, dur * 0.5));
+    env.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+
+    src.connect(filter);
+    filter.connect(env);
+    env.connect(sfxBus);
+
+    src.start(start, offset, dur + 0.02);
+    src.stop(start + dur + 0.02);
+  }
+
+  const sfx = {
+    // 1. Feather-light matte-paper brush across the 44 vinyl spines
+    spineBrush(idx) {
+      try {
+        const nowMs = performance.now();
+        if (nowMs - lastBrushMs < 48) return;
+        if (!readySfx(true)) return;
+        lastBrushMs = nowMs;
+
+        const t = audioCtx.currentTime;
+        const norm = Math.max(0, Math.min(1, idx / Math.max(1, TRACKS.length - 1)));
+        const jitter = 0.96 + Math.random() * 0.08;
+        const centerFreq = (1180 + norm * 620) * jitter;
+
+        playNoiseBurst({
+          buf: pinkNoiseBuf, start: t, dur: 0.024,
+          filterType: 'bandpass', freqStart: centerFreq, q: 2.0,
+          gainPeak: 0.16, attack: 0.003
+        });
+        playNoiseBurst({
+          buf: whiteNoiseBuf, start: t, dur: 0.011,
+          filterType: 'highpass', freqStart: 2800, q: 0.7,
+          gainPeak: 0.055, attack: 0.002
+        });
+      } catch (_) {}
+    },
+
+    // 2. Precision camera dial / aperture-ring detent tick when switching covers on the Wall
+    coverGlide(dir = 1) {
+      try {
+        if (!readySfx(false)) return;
+        const t = audioCtx.currentTime;
+        const clickFreq = dir >= 0 ? 3200 : 2750;
+        const bodyF0 = dir >= 0 ? 1180 : 1020;
+        const bodyF1 = dir >= 0 ? 760 : 660;
+
+        playNoiseBurst({
+          buf: whiteNoiseBuf, start: t, dur: 0.008,
+          filterType: 'bandpass', freqStart: clickFreq, q: 3.2,
+          gainPeak: 0.14, attack: 0.001
+        });
+        const osc = audioCtx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(bodyF0, t);
+        osc.frequency.exponentialRampToValueAtTime(bodyF1, t + 0.014);
+        const env = audioCtx.createGain();
+        env.gain.setValueAtTime(0.0001, t);
+        env.gain.linearRampToValueAtTime(0.085, t + 0.0012);
+        env.gain.exponentialRampToValueAtTime(0.0001, t + 0.015);
+        osc.connect(env);
+        env.connect(sfxBus);
+        osc.start(t);
+        osc.stop(t + 0.018);
+
+        playNoiseBurst({
+          buf: whiteNoiseBuf, start: t + 0.011, dur: 0.005,
+          filterType: 'bandpass', freqStart: 4200, q: 2.5,
+          gainPeak: 0.045, attack: 0.001
+        });
+      } catch (_) {}
+    },
+
+    // 3. Soft, airy paper-sleeve friction when pulling a record out
+    sleevePull() {
+      try {
+        if (!readySfx(false)) return;
+        const t = audioCtx.currentTime;
+
+        playNoiseBurst({
+          buf: pinkNoiseBuf, start: t, dur: 0.25,
+          filterType: 'bandpass', freqStart: 900, freqEnd: 1950, q: 1.35,
+          gainPeak: 0.19, attack: 0.055
+        });
+        playNoiseBurst({
+          buf: whiteNoiseBuf, start: t + 0.015, dur: 0.17,
+          filterType: 'bandpass', freqStart: 2700, freqEnd: 2050, q: 1.4,
+          gainPeak: 0.055, attack: 0.04
+        });
+      } catch (_) {}
+    },
+
+    // 4. Soft, airy reverse sleeve friction when putting a record back
+    recordReturn() {
+      try {
+        if (!readySfx(false)) return;
+        const t = audioCtx.currentTime;
+
+        playNoiseBurst({
+          buf: pinkNoiseBuf, start: t, dur: 0.26,
+          filterType: 'bandpass', freqStart: 1850, freqEnd: 880, q: 1.35,
+          gainPeak: 0.17, attack: 0.045
+        });
+        playNoiseBurst({
+          buf: whiteNoiseBuf, start: t + 0.012, dur: 0.16,
+          filterType: 'bandpass', freqStart: 2300, freqEnd: 1500, q: 1.4,
+          gainPeak: 0.045, attack: 0.035
+        });
+      } catch (_) {}
+    }
+  };
 
   function setCrackleActive(active, fadeSec) {
     if (!crackleGain || !audioCtx) return;
@@ -2654,8 +2838,12 @@
 
   function setFocusedTop(idx) {
     const clamped = Math.max(0, Math.min(TOP12.length - 1, idx));
+    const prev = state.focusedTopIdx;
     state.focusedTopIdx = clamped;
     updateCoverRowPosition(0);
+    if (clamped !== prev) {
+      sfx.coverGlide(clamped > prev ? 1 : -1);
+    }
   }
 
   // Dragging cover row (mouse + touch) — live step-by-step glide per ~129 canvas px while holding
@@ -2769,8 +2957,14 @@
       </span>
     `;
 
-    btn.addEventListener('mouseenter', () => showSpineTooltip(idx));
-    btn.addEventListener('focus', () => showSpineTooltip(idx));
+    btn.addEventListener('mouseenter', () => {
+      showSpineTooltip(idx);
+      if (state.pulledIndex !== idx) sfx.spineBrush(idx);
+    });
+    btn.addEventListener('focus', () => {
+      showSpineTooltip(idx);
+      if (state.pulledIndex !== idx) sfx.spineBrush(idx);
+    });
     btn.addEventListener('mouseleave', hideSpineTooltip);
     btn.addEventListener('blur', hideSpineTooltip);
     btn.addEventListener('click', () => {
@@ -2977,6 +3171,7 @@
     populateRecordDetails(track);
     loadTrackAudio(track);
     if (autoPlay) unlockAudioInGesture();
+    sfx.sleevePull();
 
     const g = getStageGeometry();
     const sp = getSpineWallRect(shelfIdx);
@@ -3045,6 +3240,7 @@
 
     const idx = state.pulledIndex;
     stopPlayback(true);
+    sfx.recordReturn();
 
     // Retract vinyl & fade UI immediately
     vinylBtn.classList.remove('out', 'playing');
